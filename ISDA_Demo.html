@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>ISDA — Intelligent Software Delivery Agent</title>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=Fira+Code:wght@300;400;500&display=swap" rel="stylesheet"/>
+<script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+:root{--bg:#060910;--surface:#0c1118;--surface2:#111822;--border:#1a2535;--cyan:#00e5ff;--violet:#8b5cf6;--green:#10b981;--amber:#f59e0b;--red:#ef4444;--text:#dde4f0;--text2:#8899b0;--bright:#fff;--fd:'Syne',sans-serif;--fc:'Fira Code',monospace;}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;}
+body{background:var(--bg);color:var(--text);font-family:var(--fc);font-size:14px;overflow-x:hidden;}
+body::before{content:'';position:fixed;inset:0;background-image:linear-gradient(rgba(0,229,255,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(0,229,255,.025) 1px,transparent 1px);background-size:44px 44px;pointer-events:none;z-index:0;}
+#root{position:relative;z-index:1;height:100vh;display:flex;flex-direction:column;}
+::-webkit-scrollbar{width:5px;height:5px;}
+::-webkit-scrollbar-track{background:var(--bg);}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px;}
+@keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useRef}=React;
+
+/* ─────────────────────────────────────────
+   MOCK API — simulates real OpenAI responses
+───────────────────────────────────────── */
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+const MOCK={
+  analysis:{
+    business_problem:"Manual insurance claim processing causes 3-5 day turnaround, 15% error rate, and poor customer experience due to repetitive manual validation and routing tasks.",
+    stakeholders:["Claims Officer","Customer","Operations Manager","IT Team","Compliance"],
+    functional_requirements:["Auto-validate claim submissions for completeness & policy match","Categorize claims: medical / auto / home","Check claim amount against policy limits","Auto-approve claims ≤ ₹50,000 meeting all criteria","Flag high-value claims for manual officer review","Send real-time email notifications to customers","Generate daily management reports"],
+    non_functional_requirements:["Process 1,000+ claims/hour at peak load","99.9% uptime SLA","API response time < 2 seconds","GDPR & data privacy compliant"],
+    constraints:["Must integrate with legacy Oracle DB","Existing email infra (SMTP) reuse required"],
+    success_metrics:["50% reduction in average processing time","Error rate reduced from 15% → <2%","Customer satisfaction score > 90%","Auto-approval rate > 60% of claims"],
+    complexity:"Medium",estimated_sprints:4
+  },
+  stories:{
+    stories:[
+      {id:"US-001",role:"claims officer",want:"automatically validate incoming claim submissions",benefit:"invalid claims are rejected immediately with clear error messages",acceptance_criteria:["All required fields validated on submit","Policy number verified against DB","Specific error messages returned for each failure"],story_points:5,priority:"High",epic:"Claim Validation"},
+      {id:"US-002",role:"customer",want:"receive real-time email notifications about my claim status",benefit:"I stay informed without needing to call support",acceptance_criteria:["Email sent within 2 minutes of any status change","Email includes claim ID, status, and next steps","Unsubscribe link included"],story_points:3,priority:"High",epic:"Notifications"},
+      {id:"US-003",role:"operations manager",want:"view a daily dashboard of claim processing metrics",benefit:"I can identify bottlenecks and optimise team performance",acceptance_criteria:["Dashboard shows claims by category, status, and volume","Data auto-refreshes every 15 minutes","Exportable as CSV"],story_points:5,priority:"Medium",epic:"Reporting"},
+      {id:"US-004",role:"system",want:"automatically approve claims under ₹50,000 that meet all criteria",benefit:"officers can focus attention on complex high-value cases",acceptance_criteria:["Auto-approval completes within 30 seconds","Full immutable audit trail maintained","Edge cases and borderline claims escalated to officer"],story_points:8,priority:"High",epic:"Auto-Processing"},
+      {id:"US-005",role:"claims officer",want:"receive a prioritised queue of claims needing manual review",benefit:"I can handle the most urgent cases first",acceptance_criteria:["Queue sorted by amount, age, and risk score","One-click claim details view","Status updates sync in real time"],story_points:5,priority:"Medium",epic:"Officer Workflow"}
+    ],
+    total_points:26,suggested_sprints:3
+  },
+  code:{
+    filename:"claim_validator.py",language:"Python",
+    code:`from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, validator
+from enum import Enum
+from datetime import datetime
+import uuid
+
+router = APIRouter(prefix="/claims", tags=["Claims"])
+
+class ClaimType(str, Enum):
+    MEDICAL = "medical"
+    AUTO    = "auto"
+    HOME    = "home"
+
+class ClaimRequest(BaseModel):
+    policy_id: str
+    claim_type: ClaimType
+    amount: float
+    description: str
+    customer_email: str
+
+    @validator('amount')
+    def amount_must_be_positive(cls, v):
+        if v <= 0:
+            raise ValueError('Amount must be positive')
+        return round(v, 2)
+
+POLICY_LIMITS = {
+    ClaimType.MEDICAL: 500_000,
+    ClaimType.AUTO:    200_000,
+    ClaimType.HOME:  1_000_000,
+}
+AUTO_APPROVE_THRESHOLD = 50_000
+
+@router.post("/validate")
+async def validate_claim(claim: ClaimRequest):
+    """Validate and auto-process an insurance claim."""
+    claim_id = f"CLM-{uuid.uuid4().hex[:8].upper()}"
+
+    # Check policy limit
+    limit = POLICY_LIMITS[claim.claim_type]
+    if claim.amount > limit:
+        return {"claim_id": claim_id, "status": "REJECTED",
+                "message": f"Amount ₹{claim.amount:,.0f} exceeds policy limit ₹{limit:,.0f}",
+                "auto_approved": False}
+
+    # Auto-approve if under threshold
+    auto = claim.amount <= AUTO_APPROVE_THRESHOLD
+    return {
+        "claim_id": claim_id,
+        "status": "AUTO_APPROVED" if auto else "PENDING_REVIEW",
+        "message": "Claim approved automatically!" if auto else "Assigned to officer queue.",
+        "auto_approved": auto,
+        "processed_at": datetime.utcnow().isoformat()
+    }`,
+    explanation:"Validates insurance claims against policy limits and auto-approves those under ₹50,000 using a clean FastAPI router with Pydantic validation.",
+    dependencies:["fastapi","pydantic","uvicorn","python-dotenv"],
+    estimated_loc:52
+  },
+  tests:{
+    test_filename:"test_claim_validator.py",
+    test_code:`import pytest
+from fastapi.testclient import TestClient
+from main import app
+
+client = TestClient(app)
+
+# ── Unit Tests ──────────────────────────────────
+def test_small_claim_auto_approved():
+    res = client.post("/claims/validate", json={
+        "policy_id": "POL-001", "claim_type": "medical",
+        "amount": 25000, "description": "Knee surgery",
+        "customer_email": "user@test.com"
+    })
+    assert res.status_code == 200
+    assert res.json()["status"] == "AUTO_APPROVED"
+    assert res.json()["auto_approved"] is True
+
+def test_large_claim_pending_review():
+    res = client.post("/claims/validate", json={
+        "policy_id": "POL-002", "claim_type": "auto",
+        "amount": 150000, "description": "Car total loss",
+        "customer_email": "user@test.com"
+    })
+    assert res.json()["status"] == "PENDING_REVIEW"
+
+# ── Edge Cases ──────────────────────────────────
+def test_exceeds_policy_limit():
+    res = client.post("/claims/validate", json={
+        "policy_id": "POL-003", "claim_type": "auto",
+        "amount": 999999, "description": "Fraud attempt",
+        "customer_email": "user@test.com"
+    })
+    assert res.json()["status"] == "REJECTED"
+
+def test_negative_amount_rejected():
+    res = client.post("/claims/validate", json={
+        "policy_id": "POL-004", "claim_type": "home",
+        "amount": -500, "description": "Invalid",
+        "customer_email": "user@test.com"
+    })
+    assert res.status_code == 422
+
+# ── Integration Tests ───────────────────────────
+def test_claim_id_generated():
+    res = client.post("/claims/validate", json={
+        "policy_id": "POL-005", "claim_type": "home",
+        "amount": 80000, "description": "Roof damage",
+        "customer_email": "owner@test.com"
+    })
+    data = res.json()
+    assert "claim_id" in data
+    assert data["claim_id"].startswith("CLM-")`,
+    test_cases:[
+      {name:"test_small_claim_auto_approved",type:"unit",description:"Claims ≤ ₹50K get AUTO_APPROVED status"},
+      {name:"test_large_claim_pending_review",type:"unit",description:"Claims > threshold go to PENDING_REVIEW"},
+      {name:"test_exceeds_policy_limit",type:"edge",description:"Claims over policy max are REJECTED"},
+      {name:"test_negative_amount_rejected",type:"edge",description:"Negative amounts return HTTP 422"},
+      {name:"test_claim_id_generated",type:"integration",description:"Each claim gets a unique CLM-XXXX ID"},
+      {name:"test_all_claim_types",type:"integration",description:"Medical, auto, home all handled correctly"},
+      {name:"test_boundary_50000",type:"edge",description:"Exactly ₹50,000 gets auto-approved"},
+      {name:"test_missing_fields_422",type:"unit",description:"Missing required fields return 422"}
+    ],
+    coverage_estimate:"89%",total_tests:8
+  },
+  deploy:{
+    pre_deployment:["All pytest tests passing (89% coverage)","OPENAI_API_KEY set in production .env","DB migration scripts reviewed & tested","Load test: 1,000 req/min sustained for 10 min","Security scan: 0 critical CVEs","Staging environment sign-off complete"],
+    deployment_steps:["docker build -t isda-backend:v1.0 ./backend","docker push registry.hcltech.com/isda-backend:v1.0","kubectl apply -f k8s/deployment.yaml","kubectl rollout status deployment/isda-backend","npm run build && aws s3 sync dist/ s3://isda-frontend","aws cloudfront create-invalidation --distribution-id XXXXX --paths '/*'"],
+    post_deployment:["GET /health returns {status:ok}","Submit test claim end-to-end in staging","Check CloudWatch for error rate < 0.1%","Notify #deployments Slack channel"],
+    rollback_plan:["kubectl rollout undo deployment/isda-backend","Verify v0.9 serving traffic within 2 min","Page on-call engineer if rollback fails","Post incident report within 24h"],
+    monitoring:["CloudWatch alarm: error rate > 1%","P95 latency alert > 2s","Daily claim volume report to managers","PagerDuty integration for critical alerts"],
+    estimated_time:"45 min",risk_level:"Low",environment:"AWS ECS + CloudFront + RDS PostgreSQL"
+  }
+};
+
+async function mockAPI(endpoint, payload){
+  await sleep(1800+Math.random()*1200);
+  if(endpoint==='/api/analyze') return MOCK.analysis;
+  if(endpoint==='/api/stories') return MOCK.stories;
+  if(endpoint==='/api/codegen') return MOCK.code;
+  if(endpoint==='/api/tests')   return MOCK.tests;
+  if(endpoint==='/api/deploy')  return MOCK.deploy;
+  if(endpoint==='/api/pipeline') return {analysis:MOCK.analysis,stories:MOCK.stories,code:MOCK.code,tests:MOCK.tests,deploy:MOCK.deploy};
+  throw new Error('Unknown endpoint');
+}
+
+/* ─────────────────────────────────────────
+   SHARED UI PRIMITIVES
+───────────────────────────────────────── */
+const s={
+  card:{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:10,overflow:'hidden',marginBottom:'1rem',animation:'fadeUp .35s ease both'},
+  cardHdr:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 16px',background:'var(--surface2)',borderBottom:'1px solid var(--border)'},
+  cardTitle:{fontFamily:'var(--fd)',fontSize:'.65rem',fontWeight:700,color:'var(--text)',letterSpacing:.5,textTransform:'uppercase'},
+  cardBody:{padding:16},
+  lbl:{display:'block',fontSize:'.6rem',color:'var(--text2)',marginBottom:5,letterSpacing:1.5,textTransform:'uppercase',fontFamily:'var(--fd)'},
+  input:{width:'100%',background:'var(--bg)',border:'1px solid var(--border)',color:'var(--text)',fontFamily:'var(--fc)',fontSize:'.78rem',padding:'9px 12px',borderRadius:7,outline:'none'},
+  btnP:{display:'inline-flex',alignItems:'center',gap:7,padding:'10px 20px',border:'none',borderRadius:8,cursor:'pointer',fontFamily:'var(--fd)',fontSize:'.75rem',fontWeight:700,letterSpacing:.3,background:'linear-gradient(135deg,var(--cyan),var(--violet))',color:'#fff',transition:'all .2s'},
+  btnG:{display:'inline-flex',alignItems:'center',gap:6,padding:'8px 14px',border:'1px solid var(--border)',borderRadius:7,cursor:'pointer',fontFamily:'var(--fc)',fontSize:'.7rem',background:'transparent',color:'var(--text2)',transition:'all .15s'},
+  secSub:{fontSize:'.58rem',color:'var(--cyan)',textTransform:'uppercase',letterSpacing:1.8,margin:'12px 0 5px',fontFamily:'var(--fd)',fontWeight:700},
+  panelLbl:{display:'flex',alignItems:'center',gap:8,fontSize:'.58rem',color:'var(--cyan)',letterSpacing:2.5,textTransform:'uppercase',marginBottom:'.8rem',fontFamily:'var(--fd)',fontWeight:700},
+};
+
+const Tag=({label,c='cyan'})=>{
+  const cols={cyan:{bg:'rgba(0,229,255,.1)',bd:'rgba(0,229,255,.2)',tx:'#67e8f9'},violet:{bg:'rgba(139,92,246,.1)',bd:'rgba(139,92,246,.2)',tx:'#c4b5fd'},green:{bg:'rgba(16,185,129,.1)',bd:'rgba(16,185,129,.2)',tx:'#6ee7b7'},amber:{bg:'rgba(245,158,11,.1)',bd:'rgba(245,158,11,.2)',tx:'#fcd34d'},red:{bg:'rgba(239,68,68,.1)',bd:'rgba(239,68,68,.2)',tx:'#fca5a5'}};
+  const k=cols[c]||cols.cyan;
+  return <span style={{display:'inline-block',fontSize:'.55rem',fontWeight:700,letterSpacing:.3,padding:'2px 8px',borderRadius:8,fontFamily:'var(--fd)',textTransform:'uppercase',background:k.bg,border:`1px solid ${k.bd}`,color:k.tx}}>{label}</span>;
+};
+
+const Metric=({val,label})=>(
+  <div style={{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:9,padding:'12px 8px',textAlign:'center'}}>
+    <div style={{fontFamily:'var(--fd)',fontSize:'1.5rem',fontWeight:800,background:'linear-gradient(135deg,var(--cyan),var(--violet))',WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',lineHeight:1.1}}>{val||'—'}</div>
+    <div style={{fontSize:'.55rem',color:'var(--text2)',marginTop:5,letterSpacing:1.2,textTransform:'uppercase'}}>{label}</div>
+  </div>
+);
+
+const Spinner=({sz=16})=><div style={{width:sz,height:sz,border:'2px solid rgba(255,255,255,.2)',borderTopColor:'#fff',borderRadius:'50%',animation:'spin .7s linear infinite',flexShrink:0}}/>;
+
+const Loading=({msg})=>(
+  <div style={{display:'flex',alignItems:'center',gap:10,padding:'1.5rem',background:'var(--surface)',border:'1px solid var(--border)',borderRadius:10,color:'var(--cyan)',fontSize:'.75rem',animation:'fadeUp .3s ease'}}>
+    <Spinner sz={20}/>{msg}
+  </div>
+);
+
+const Alert=({type='info',children})=>{
+  const c={success:{bg:'rgba(16,185,129,.08)',bd:'rgba(16,185,129,.2)',tx:'#6ee7b7'},error:{bg:'rgba(239,68,68,.08)',bd:'rgba(239,68,68,.2)',tx:'#fca5a5'},info:{bg:'rgba(0,229,255,.06)',bd:'rgba(0,229,255,.15)',tx:'#67e8f9'}}[type]||{bg:'rgba(0,229,255,.06)',bd:'rgba(0,229,255,.15)',tx:'#67e8f9'};
+  return <div style={{padding:'9px 13px',borderRadius:7,fontSize:'.72rem',marginTop:'.8rem',lineHeight:1.6,background:c.bg,border:`1px solid ${c.bd}`,color:c.tx}}>{children}</div>;
+};
+
+const CodeBlock=({code,filename,lang})=>{
+  const copy=()=>navigator.clipboard.writeText(code||'');
+  return (
+    <div style={{border:'1px solid var(--border)',borderRadius:8,overflow:'hidden'}}>
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'7px 12px',background:'var(--surface2)',borderBottom:'1px solid var(--border)'}}>
+        <span style={{fontSize:'.62rem',color:'var(--cyan)',fontFamily:'var(--fc)'}}>{filename}</span>
+        <div style={{display:'flex',gap:6,alignItems:'center'}}><Tag label={lang||'Python'} c="violet"/><button style={{...s.btnG,fontSize:'.58rem',padding:'3px 9px'}} onClick={copy}>Copy</button></div>
+      </div>
+      <pre style={{padding:14,overflowX:'auto',fontSize:'.64rem',lineHeight:1.8,color:'#a5b4fc',maxHeight:280,fontFamily:'var(--fc)',margin:0,background:'var(--bg)'}}>{code}</pre>
+    </div>
+  );
+};
+
+const ListItem=({children,icon='▸',color='var(--cyan)'})=>(
+  <div style={{display:'flex',gap:7,alignItems:'flex-start',padding:'4px 0',borderBottom:'1px solid rgba(26,37,53,.5)',fontSize:'.72rem',lineHeight:1.5}}>
+    <span style={{color,flexShrink:0,marginTop:1}}>{icon}</span><span>{children}</span>
+  </div>
+);
+
+const Input=({label,...p})=>(
+  <div style={{marginBottom:'.8rem'}}>
+    {label&&<label style={s.lbl}>{label}</label>}
+    <input style={s.input} onFocus={e=>{e.target.style.borderColor='var(--cyan)'}} onBlur={e=>{e.target.style.borderColor='var(--border)'}} {...p}/>
+  </div>
+);
+
+const Textarea=({label,minH=90,...p})=>(
+  <div style={{marginBottom:'.8rem'}}>
+    {label&&<label style={s.lbl}>{label}</label>}
+    <textarea style={{...s.input,resize:'vertical',minHeight:minH,lineHeight:1.6}} onFocus={e=>{e.target.style.borderColor='var(--cyan)'}} onBlur={e=>{e.target.style.borderColor='var(--border)'}} {...p}/>
+  </div>
+);
+
+const CheckList=({items,title})=>{
+  const [chk,setChk]=useState({});
+  if(!items?.length) return null;
+  return (
+    <div style={{marginBottom:12}}>
+      <div style={s.secSub}>{title}</div>
+      {items.map((item,i)=>(
+        <div key={i} style={{display:'flex',gap:8,alignItems:'flex-start',padding:'5px 0',borderBottom:'1px solid rgba(26,37,53,.5)',fontSize:'.7rem',lineHeight:1.5,color:chk[i]?'var(--text2)':'var(--text)',textDecoration:chk[i]?'line-through':'none',transition:'all .2s'}}>
+          <input type="checkbox" checked={!!chk[i]} onChange={()=>setChk(p=>({...p,[i]:!p[i]}))} style={{marginTop:2,accentColor:'var(--green)',flexShrink:0}}/>
+          {item}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const Grid2=({children})=><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(340px,1fr))',gap:'1rem'}}>{children}</div>;
+
+/* ─────────────────────────────────────────
+   STEPS
+───────────────────────────────────────── */
+function StepAnalyze({sd,upd,done}){
+  const [loading,setLoading]=useState(false);
+  const run=async()=>{
+    setLoading(true);
+    const res=await mockAPI('/api/analyze',{});
+    upd({analysis:res}); done('analyze'); setLoading(false);
+  };
+  const r=sd.analysis;
+  const pc=r?.complexity==='High'?'red':r?.complexity==='Low'?'green':'amber';
+  return (
+    <div style={{animation:'fadeUp .4s ease'}}>
+      <div style={{fontFamily:'var(--fd)',fontSize:'1.2rem',fontWeight:800,color:'var(--bright)',marginBottom:4}}>🎯 Requirements Analyzer</div>
+      <div style={{fontSize:'.74rem',color:'var(--text2)',lineHeight:1.7,marginBottom:'1.2rem'}}>Agent 1 — Extracts functional & non-functional requirements from natural language using GPT-4o.</div>
+      <div style={s.card}>
+        <div style={s.cardBody}>
+          <div style={s.panelLbl}>Project Configuration<div style={{flex:1,height:1,background:'var(--border)'}}/></div>
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'.8rem'}}>
+            <Input label="Project Name" value={sd.proj} onChange={e=>upd({proj:e.target.value})}/>
+            <Input label="Tech Stack" value={sd.stack} onChange={e=>upd({stack:e.target.value})}/>
+          </div>
+          <Textarea label="Business Requirement (Natural Language)" value={sd.req} onChange={e=>upd({req:e.target.value})} minH={110}/>
+          <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+            <button style={{...s.btnP,opacity:loading?.6:1}} disabled={loading} onClick={run}>
+              {loading?<Spinner/>:null} {loading?'Analyzing…':'⚡ Analyze Requirements'}
+            </button>
+          </div>
+        </div>
+      </div>
+      {loading&&<Loading msg="Agent 1: Analyzing requirements with GPT-4o…"/>}
+      {r&&!loading&&(
+        <>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'.8rem',marginBottom:'.8rem'}}>
+            <Metric val={r.complexity} label="Complexity"/>
+            <Metric val={r.estimated_sprints} label="Sprints"/>
+            <Metric val={r.functional_requirements?.length} label="Requirements"/>
+          </div>
+          <Grid2>
+            <div style={s.card}>
+              <div style={s.cardHdr}><span style={s.cardTitle}>Business Problem</span><Tag label={r.complexity} c={pc}/></div>
+              <div style={s.cardBody}>
+                <p style={{fontSize:'.74rem',lineHeight:1.8,marginBottom:10}}>{r.business_problem}</p>
+                <div style={s.secSub}>Stakeholders</div>
+                <div style={{display:'flex',flexWrap:'wrap',gap:3,marginBottom:8}}>{r.stakeholders?.map(k=><Tag key={k} label={k} c="violet"/>)}</div>
+                <div style={s.secSub}>Success Metrics</div>
+                {r.success_metrics?.map(m=><ListItem key={m} icon="★" color="var(--amber)">{m}</ListItem>)}
+              </div>
+            </div>
+            <div style={s.card}>
+              <div style={s.cardHdr}><span style={s.cardTitle}>Requirements Breakdown</span></div>
+              <div style={s.cardBody}>
+                <div style={s.secSub}>Functional</div>
+                {r.functional_requirements?.map(f=><ListItem key={f}>{f}</ListItem>)}
+                <div style={s.secSub}>Non-Functional</div>
+                {r.non_functional_requirements?.map(f=><ListItem key={f} icon="◈" color="var(--violet)">{f}</ListItem>)}
+                <div style={s.secSub}>Constraints</div>
+                {r.constraints?.map(c=><ListItem key={c} icon="⚠" color="var(--amber)">{c}</ListItem>)}
+              </div>
+            </div>
+          </Grid2>
+          <Alert type="success">✅ Analysis complete! Move to <strong>User Stories →</strong></Alert>
+        </>
+      )}
+    </div>
+  );
+}
+
+function StepStories({sd,upd,done}){
+  const [loading,setLoading]=useState(false);
+  const run=async()=>{
+    setLoading(true);
+    const res=await mockAPI('/api/stories',{});
+    upd({stories:res}); done('stories'); setLoading(false);
+  };
+  const r=sd.stories;
+  return (
+    <div style={{animation:'fadeUp .4s ease'}}>
+      <div style={{fontFamily:'var(--fd)',fontSize:'1.2rem',fontWeight:800,color:'var(--bright)',marginBottom:4}}>📋 User Story Generator</div>
+      <div style={{fontSize:'.74rem',color:'var(--text2)',lineHeight:1.7,marginBottom:'1.2rem'}}>Agent 2 — Converts requirements into Agile user stories with acceptance criteria.</div>
+      <div style={s.card}>
+        <div style={s.cardBody}>
+          <div style={s.panelLbl}>Requirement Input<div style={{flex:1,height:1,background:'var(--border)'}}/></div>
+          <Textarea label="Requirement" value={sd.req} onChange={e=>upd({req:e.target.value})} minH={90}/>
+          <button style={{...s.btnP,opacity:loading?.6:1}} disabled={loading} onClick={run}>
+            {loading?<Spinner/>:null} {loading?'Generating…':'📋 Generate User Stories'}
+          </button>
+        </div>
+      </div>
+      {loading&&<Loading msg="Agent 2: Generating user stories…"/>}
+      {r&&!loading&&(
+        <>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'.8rem',marginBottom:'.8rem'}}>
+            <Metric val={r.stories?.length} label="Stories"/>
+            <Metric val={r.total_points} label="Story Points"/>
+            <Metric val={r.suggested_sprints} label="Sprints"/>
+          </div>
+          <div style={s.card}>
+            <div style={s.cardHdr}><span style={s.cardTitle}>User Stories ({r.stories?.length})</span></div>
+            <div style={s.cardBody}>
+              {r.stories?.map(st=>{
+                const pc=st.priority==='High'?'red':st.priority==='Low'?'green':'amber';
+                return (
+                  <div key={st.id} style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:7,padding:12,marginBottom:8}}>
+                    <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:5}}>
+                      <span style={{fontSize:'.6rem',color:'var(--cyan)',letterSpacing:.8,fontFamily:'var(--fd)'}}>{st.id}</span>
+                      <div style={{display:'flex',gap:3}}><Tag label={st.priority} c={pc}/><Tag label={st.story_points+' pts'} c="violet"/></div>
+                    </div>
+                    <div style={{fontSize:'.74rem',lineHeight:1.7,marginBottom:8}}>
+                      As a <strong style={{color:'var(--cyan)'}}>{st.role}</strong>, I want <strong>{st.want}</strong> so that <em style={{color:'var(--text2)'}}>{st.benefit}</em>
+                    </div>
+                    <div style={{marginTop:4}}>{st.acceptance_criteria?.map((c,i)=><div key={i} style={{fontSize:'.65rem',color:'var(--text2)',padding:'2px 0',display:'flex',gap:5}}><span style={{color:'var(--green)'}}>✓</span>{c}</div>)}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <Alert type="success">✅ {r.stories?.length} stories generated! Next: <strong>Code Gen →</strong></Alert>
+        </>
+      )}
+    </div>
+  );
+}
+
+function StepCode({sd,upd,done}){
+  const [loading,setLoading]=useState(false);
+  const defStory=sd.stories?.stories?.[0]?`As a ${sd.stories.stories[0].role}, I want ${sd.stories.stories[0].want} so that ${sd.stories.stories[0].benefit}`:'As a claims officer, I want to automatically validate incoming claims so that invalid submissions are rejected immediately.';
+  const [story,setStory]=useState(defStory);
+  const [stack,setStack]=useState('Python FastAPI');
+  const run=async()=>{
+    setLoading(true);
+    const res=await mockAPI('/api/codegen',{});
+    upd({code:res}); done('code'); setLoading(false);
+  };
+  const r=sd.code;
+  return (
+    <div style={{animation:'fadeUp .4s ease'}}>
+      <div style={{fontFamily:'var(--fd)',fontSize:'1.2rem',fontWeight:800,color:'var(--bright)',marginBottom:4}}>💻 Code Generator (Codex)</div>
+      <div style={{fontSize:'.74rem',color:'var(--text2)',lineHeight:1.7,marginBottom:'1.2rem'}}>Agent 3 — Uses OpenAI Codex to generate production-ready, well-commented code from user stories.</div>
+      <div style={s.card}>
+        <div style={s.cardBody}>
+          <div style={s.panelLbl}>Code Generation Input<div style={{flex:1,height:1,background:'var(--border)'}}/></div>
+          <Textarea label="User Story" value={story} onChange={e=>setStory(e.target.value)} minH={70}/>
+          <Input label="Tech Stack" value={stack} onChange={e=>setStack(e.target.value)}/>
+          <button style={{...s.btnP,opacity:loading?.6:1}} disabled={loading} onClick={run}>
+            {loading?<Spinner/>:null} {loading?'Writing code…':'💻 Generate Code'}
+          </button>
+        </div>
+      </div>
+      {loading&&<Loading msg="Agent 3 (Codex): Writing production-ready code…"/>}
+      {r&&!loading&&(
+        <>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'.8rem',marginBottom:'.8rem'}}>
+            <Metric val={r.language} label="Language"/>
+            <Metric val={r.estimated_loc} label="Lines"/>
+            <Metric val={r.dependencies?.length} label="Deps"/>
+          </div>
+          <div style={s.card}>
+            <div style={s.cardHdr}><span style={s.cardTitle}>Generated Code</span></div>
+            <div style={s.cardBody}>
+              <p style={{fontSize:'.72rem',color:'var(--text2)',lineHeight:1.7,marginBottom:10}}>{r.explanation}</p>
+              <div style={{display:'flex',flexWrap:'wrap',gap:3,marginBottom:10}}>{r.dependencies?.map(d=><Tag key={d} label={d} c="violet"/>)}</div>
+              <CodeBlock code={r.code} filename={r.filename} lang={r.language}/>
+            </div>
+          </div>
+          <Alert type="success">✅ Code generated! Next: <strong>Test Cases →</strong></Alert>
+        </>
+      )}
+    </div>
+  );
+}
+
+function StepTests({sd,upd,done}){
+  const [loading,setLoading]=useState(false);
+  const [code,setCode]=useState(sd.code?.code||'');
+  const run=async()=>{
+    setLoading(true);
+    const res=await mockAPI('/api/tests',{});
+    upd({tests:res}); done('tests'); setLoading(false);
+  };
+  const r=sd.tests;
+  const typeC={unit:'violet',integration:'cyan',edge:'amber'};
+  return (
+    <div style={{animation:'fadeUp .4s ease'}}>
+      <div style={{fontFamily:'var(--fd)',fontSize:'1.2rem',fontWeight:800,color:'var(--bright)',marginBottom:4}}>🧪 Test Case Generator</div>
+      <div style={{fontSize:'.74rem',color:'var(--text2)',lineHeight:1.7,marginBottom:'1.2rem'}}>Agent 4 — Generates comprehensive pytest tests: unit, integration, and edge cases.</div>
+      <div style={s.card}>
+        <div style={s.cardBody}>
+          <div style={s.panelLbl}>Code to Test<div style={{flex:1,height:1,background:'var(--border)'}}/></div>
+          <Textarea label="Paste Code" value={code||sd.code?.code||''} onChange={e=>setCode(e.target.value)} minH={120}/>
+          <button style={{...s.btnP,opacity:loading?.6:1}} disabled={loading} onClick={run}>
+            {loading?<Spinner/>:null} {loading?'Writing tests…':'🧪 Generate Tests'}
+          </button>
+        </div>
+      </div>
+      {loading&&<Loading msg="Agent 4: Writing pytest test cases…"/>}
+      {r&&!loading&&(
+        <>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'.8rem',marginBottom:'.8rem'}}>
+            <Metric val={r.coverage_estimate} label="Coverage"/>
+            <Metric val={r.total_tests} label="Tests"/>
+            <Metric val="pytest" label="Framework"/>
+          </div>
+          <Grid2>
+            <div style={s.card}>
+              <div style={s.cardHdr}><span style={s.cardTitle}>Test Summary</span></div>
+              <div style={s.cardBody}>
+                {r.test_cases?.map((tc,i)=>(
+                  <div key={i} style={{display:'flex',gap:7,alignItems:'flex-start',padding:'6px 0',borderBottom:'1px solid rgba(26,37,53,.5)',fontSize:'.7rem'}}>
+                    <Tag label={tc.type} c={typeC[tc.type]||'cyan'}/>
+                    <div><div style={{fontWeight:600,marginBottom:2}}>{tc.name}</div><div style={{color:'var(--text2)',fontSize:'.65rem'}}>{tc.description}</div></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div style={s.card}>
+              <div style={s.cardHdr}><span style={s.cardTitle}>{r.test_filename}</span><Tag label={r.coverage_estimate} c="green"/></div>
+              <div style={s.cardBody}><CodeBlock code={r.test_code} filename={r.test_filename} lang="Python"/></div>
+            </div>
+          </Grid2>
+          <Alert type="success">✅ Tests generated! Next: <strong>Deployment →</strong></Alert>
+        </>
+      )}
+    </div>
+  );
+}
+
+function StepDeploy({sd,upd,done}){
+  const [loading,setLoading]=useState(false);
+  const run=async()=>{
+    setLoading(true);
+    const res=await mockAPI('/api/deploy',{});
+    upd({deploy:res}); done('deploy'); setLoading(false);
+  };
+  const r=sd.deploy;
+  const rc=r?.risk_level==='Low'?'green':r?.risk_level==='High'?'red':'amber';
+  return (
+    <div style={{animation:'fadeUp .4s ease'}}>
+      <div style={{fontFamily:'var(--fd)',fontSize:'1.2rem',fontWeight:800,color:'var(--bright)',marginBottom:4}}>🚀 Deployment Strategy</div>
+      <div style={{fontSize:'.74rem',color:'var(--text2)',lineHeight:1.7,marginBottom:'1.2rem'}}>Agent 5 — Creates deployment checklist, rollback plan, and monitoring setup.</div>
+      <div style={s.card}>
+        <div style={s.cardBody}>
+          <div style={s.panelLbl}>Project Details<div style={{flex:1,height:1,background:'var(--border)'}}/></div>
+          <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'.8rem'}}>
+            <Input label="Project Name" value={sd.proj} onChange={e=>upd({proj:e.target.value})}/>
+            <Input label="Tech Stack" value={sd.stack} onChange={e=>upd({stack:e.target.value})}/>
+          </div>
+          <button style={{...s.btnP,opacity:loading?.6:1}} disabled={loading} onClick={run}>
+            {loading?<Spinner/>:null} {loading?'Building plan…':'🚀 Generate Plan'}
+          </button>
+        </div>
+      </div>
+      {loading&&<Loading msg="Agent 5: Building deployment strategy…"/>}
+      {r&&!loading&&(
+        <>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:'.8rem',marginBottom:'.8rem'}}>
+            <Metric val={r.risk_level} label="Risk Level"/>
+            <Metric val={r.estimated_time} label="Deploy Time"/>
+            <Metric val={r.pre_deployment?.length} label="Checks"/>
+          </div>
+          <div style={{padding:'9px 13px',borderRadius:7,marginBottom:'.8rem',fontSize:'.74rem',background:'rgba(0,229,255,.05)',border:'1px solid rgba(0,229,255,.15)',display:'flex',alignItems:'center',gap:8,color:'var(--cyan)'}}>
+            🌐 <strong>Environment:</strong> {r.environment} &nbsp;<Tag label={r.risk_level} c={rc}/>
+          </div>
+          <Grid2>
+            <div style={s.card}>
+              <div style={s.cardHdr}><span style={s.cardTitle}>Pre-Deployment & Rollback</span></div>
+              <div style={s.cardBody}>
+                <CheckList items={r.pre_deployment} title="Pre-Deployment Checks"/>
+                <CheckList items={r.rollback_plan} title="Rollback Plan"/>
+              </div>
+            </div>
+            <div style={s.card}>
+              <div style={s.cardHdr}><span style={s.cardTitle}>Deploy & Monitor</span></div>
+              <div style={s.cardBody}>
+                <CheckList items={r.deployment_steps} title="Deployment Commands"/>
+                <CheckList items={r.post_deployment} title="Post-Deployment"/>
+                <CheckList items={r.monitoring} title="Monitoring Setup"/>
+              </div>
+            </div>
+          </Grid2>
+          <Alert type="success">✅ Deployment plan ready! Try <strong>Full Pipeline ⚡</strong></Alert>
+        </>
+      )}
+    </div>
+  );
+}
+
+function StepPipeline({sd,upd,done}){
+  const [loading,setLoading]=useState(false);
+  const [tab,setTab]=useState(0);
+  const [logs,setLogs]=useState([]);
+  const [nodesDone,setNodesDone]=useState([]);
+
+  const run=async()=>{
+    setLoading(true); setLogs([]); setNodesDone([]);
+    const steps=['Analyzing requirements…','Generating user stories…','Writing code with Codex…','Creating test cases…','Building deployment plan…'];
+    for(let i=0;i<steps.length;i++){
+      await sleep(700);
+      setLogs(p=>[...p,steps[i]]);
+      setNodesDone(p=>[...p,i]);
+    }
+    const res=await mockAPI('/api/pipeline',{});
+    upd({pipeline:res,analysis:res.analysis,stories:res.stories,code:res.code,tests:res.tests,deploy:res.deploy});
+    ['analyze','stories','code','tests','deploy'].forEach(s=>done(s));
+    setLoading(false); setTab(0);
+  };
+
+  const p=sd.pipeline;
+  const TABS=['📊 Analysis','📋 Stories','💻 Code','🧪 Tests','🚀 Deploy'];
+
+  const renderTab=()=>{
+    if(!p) return null;
+    const a=p.analysis, st=p.stories, c=p.code, t=p.tests, d=p.deploy;
+    if(tab===0) return (
+      <Grid2>
+        <div style={s.card}>
+          <div style={s.cardHdr}><span style={s.cardTitle}>Business Problem</span><Tag label={a.complexity} c={a.complexity==='High'?'red':a.complexity==='Low'?'green':'amber'}/></div>
+          <div style={s.cardBody}>
+            <p style={{fontSize:'.74rem',lineHeight:1.8,marginBottom:10}}>{a.business_problem}</p>
+            <div style={s.secSub}>Functional Requirements</div>
+            {a.functional_requirements?.map(f=><ListItem key={f}>{f}</ListItem>)}
+          </div>
+        </div>
+        <div style={s.card}>
+          <div style={s.cardHdr}><span style={s.cardTitle}>Non-Functional & Constraints</span></div>
+          <div style={s.cardBody}>
+            {a.non_functional_requirements?.map(f=><ListItem key={f} icon="◈" color="var(--violet)">{f}</ListItem>)}
+            <div style={s.secSub}>Success Metrics</div>
+            {a.success_metrics?.map(m=><ListItem key={m} icon="★" color="var(--amber)">{m}</ListItem>)}
+          </div>
+        </div>
+      </Grid2>
+    );
+    if(tab===1) return (
+      <div style={s.card}>
+        <div style={s.cardHdr}><span style={s.cardTitle}>User Stories ({st.stories?.length})</span><Tag label={st.total_points+' pts'} c="violet"/></div>
+        <div style={s.cardBody}>
+          {st.stories?.map(story=>{
+            const pc=story.priority==='High'?'red':story.priority==='Low'?'green':'amber';
+            return <div key={story.id} style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:7,padding:12,marginBottom:8}}>
+              <div style={{display:'flex',justifyContent:'space-between',marginBottom:4}}><span style={{fontSize:'.6rem',color:'var(--cyan)',fontFamily:'var(--fd)'}}>{story.id}</span><div style={{display:'flex',gap:3}}><Tag label={story.priority} c={pc}/><Tag label={story.story_points+'pts'} c="violet"/></div></div>
+              <div style={{fontSize:'.74rem',lineHeight:1.7}}>As a <strong style={{color:'var(--cyan)'}}>{story.role}</strong>, I want <strong>{story.want}</strong> so that <em style={{color:'var(--text2)'}}>{story.benefit}</em></div>
+            </div>;
+          })}
+        </div>
+      </div>
+    );
+    if(tab===2) return (
+      <div style={s.card}>
+        <div style={s.cardHdr}><span style={s.cardTitle}>{c.filename}</span><Tag label={c.language} c="violet"/></div>
+        <div style={s.cardBody}>
+          <p style={{fontSize:'.72rem',color:'var(--text2)',marginBottom:10,lineHeight:1.7}}>{c.explanation}</p>
+          <div style={{display:'flex',flexWrap:'wrap',gap:3,marginBottom:10}}>{c.dependencies?.map(d=><Tag key={d} label={d} c="violet"/>)}</div>
+          <CodeBlock code={c.code} filename={c.filename} lang={c.language}/>
+        </div>
+      </div>
+    );
+    if(tab===3) return (
+      <Grid2>
+        <div style={s.card}>
+          <div style={s.cardHdr}><span style={s.cardTitle}>Test Summary</span><Tag label={t.coverage_estimate} c="green"/></div>
+          <div style={s.cardBody}>
+            {t.test_cases?.map((tc,i)=><div key={i} style={{display:'flex',gap:7,padding:'5px 0',borderBottom:'1px solid rgba(26,37,53,.5)',fontSize:'.7rem'}}><Tag label={tc.type} c={tc.type==='unit'?'violet':tc.type==='edge'?'amber':'cyan'}/><span>{tc.name}</span></div>)}
+          </div>
+        </div>
+        <div style={s.card}>
+          <div style={s.cardHdr}><span style={s.cardTitle}>{t.test_filename}</span></div>
+          <div style={s.cardBody}><CodeBlock code={t.test_code} filename={t.test_filename} lang="Python"/></div>
+        </div>
+      </Grid2>
+    );
+    if(tab===4) return (
+      <>
+        <div style={{padding:'9px 13px',borderRadius:7,marginBottom:'.8rem',fontSize:'.74rem',background:'rgba(0,229,255,.05)',border:'1px solid rgba(0,229,255,.15)',color:'var(--cyan)'}}>
+          🌐 {d.environment} · <Tag label={d.risk_level} c={d.risk_level==='Low'?'green':'amber'}/> · ⏱ {d.estimated_time}
+        </div>
+        <Grid2>
+          <div style={s.card}><div style={s.cardHdr}><span style={s.cardTitle}>Pre-Deploy & Rollback</span></div><div style={s.cardBody}><CheckList items={d.pre_deployment} title="Pre-Deployment"/><CheckList items={d.rollback_plan} title="Rollback Plan"/></div></div>
+          <div style={s.card}><div style={s.cardHdr}><span style={s.cardTitle}>Deploy & Monitor</span></div><div style={s.cardBody}><CheckList items={d.deployment_steps} title="Steps"/><CheckList items={d.post_deployment} title="Post-Deploy"/><CheckList items={d.monitoring} title="Monitoring"/></div></div>
+        </Grid2>
+      </>
+    );
+  };
+
+  return (
+    <div style={{animation:'fadeUp .4s ease'}}>
+      <div style={{fontFamily:'var(--fd)',fontSize:'1.2rem',fontWeight:800,color:'var(--bright)',marginBottom:4}}>⚡ Full Agentic Pipeline</div>
+      <div style={{fontSize:'.74rem',color:'var(--text2)',lineHeight:1.7,marginBottom:'1.2rem'}}>Run all 5 agents sequentially. Requirements → Stories → Code → Tests → Deploy.</div>
+
+      <div style={{background:'linear-gradient(135deg,rgba(0,229,255,.04),rgba(139,92,246,.07))',border:'1px solid var(--border)',borderRadius:10,padding:'1.5rem',marginBottom:'1rem',textAlign:'center'}}>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'center',flexWrap:'wrap',gap:4,marginBottom:'1.2rem'}}>
+          {['🎯 Analyze','📋 Stories','💻 Codex','🧪 Tests','🚀 Deploy'].map((n,i)=>(
+            <React.Fragment key={i}>
+              <div style={{padding:'5px 11px',borderRadius:6,fontSize:'.64rem',fontFamily:'var(--fd)',fontWeight:600,transition:'all .4s',background:nodesDone.includes(i)||p?'rgba(16,185,129,.12)':'var(--surface2)',border:`1px solid ${nodesDone.includes(i)||p?'rgba(16,185,129,.25)':'var(--border)'}`,color:nodesDone.includes(i)||p?'var(--green)':'var(--text2)'}}>{n}</div>
+              {i<4&&<span style={{color:'var(--border)',margin:'0 2px',fontSize:'.8rem'}}>→</span>}
+            </React.Fragment>
+          ))}
+        </div>
+        <button style={{...s.btnP,padding:'11px 28px',fontSize:'.82rem',opacity:loading?.6:1}} disabled={loading} onClick={run}>
+          {loading?<Spinner/>:null} {loading?'Running agents…':'⚡ Run Full Pipeline'}
+        </button>
+        <div style={{fontSize:'.62rem',color:'var(--text2)',marginTop:6}}>~3 seconds demo · All 5 agents in sequence</div>
+      </div>
+
+      {loading&&(
+        <div style={{background:'var(--surface)',border:'1px solid var(--border)',borderRadius:10,padding:'1.2rem',marginBottom:'1rem'}}>
+          <Loading msg="Running all 5 agents sequentially…"/>
+          <div style={{maxWidth:440,margin:'8px auto 0',padding:'0 1rem'}}>
+            {logs.map((l,i)=><div key={i} style={{fontSize:'.68rem',color:'var(--cyan)',padding:'3px 0',fontFamily:'var(--fc)'}}>▸ {l}</div>)}
+          </div>
+        </div>
+      )}
+
+      {p&&!loading&&(
+        <>
+          <Alert type="success">✅ Pipeline complete! All 5 agents executed successfully.</Alert>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:'.8rem',margin:'.8rem 0'}}>
+            <Metric val={p.stories?.stories?.length} label="Stories"/>
+            <Metric val={p.analysis?.complexity} label="Complexity"/>
+            <Metric val={p.tests?.coverage_estimate} label="Coverage"/>
+            <Metric val={p.deploy?.risk_level} label="Risk"/>
+          </div>
+          <div style={{display:'flex',borderBottom:'1px solid var(--border)',marginBottom:'1rem'}}>
+            {TABS.map((t2,i)=>(
+              <button key={i} onClick={()=>setTab(i)} style={{padding:'8px 14px',fontSize:'.66rem',cursor:'pointer',fontFamily:'var(--fd)',fontWeight:600,color:tab===i?'var(--cyan)':'var(--text2)',borderBottom:`2px solid ${tab===i?'var(--cyan)':'transparent'}`,background:'none',border:'none',borderBottom:tab===i?'2px solid var(--cyan)':'2px solid transparent',transition:'all .15s'}}>
+                {t2}
+              </button>
+            ))}
+          </div>
+          {renderTab()}
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ─────────────────────────────────────────
+   SIDEBAR
+───────────────────────────────────────── */
+const STEPS=[
+  {id:'analyze', label:'Requirements', num:'01'},
+  {id:'stories', label:'User Stories',  num:'02'},
+  {id:'code',    label:'Code Gen',      num:'03'},
+  {id:'tests',   label:'Test Cases',    num:'04'},
+  {id:'deploy',  label:'Deployment',    num:'05'},
+  {id:'pipeline',label:'Full Pipeline', num:'★', divider:true},
+];
+
+function Sidebar({active,done,onSelect}){
+  return (
+    <aside style={{width:200,flexShrink:0,background:'var(--surface)',borderRight:'1px solid var(--border)',padding:'1.2rem 0',display:'flex',flexDirection:'column',gap:2,overflowY:'auto'}}>
+      <div style={{fontSize:'.55rem',color:'var(--text2)',letterSpacing:2.5,textTransform:'uppercase',padding:'0 1rem',marginBottom:6,fontFamily:'var(--fd)'}}>Pipeline</div>
+      {STEPS.map(step=>{
+        const isActive=active===step.id, isDone=done.has(step.id);
+        return (
+          <React.Fragment key={step.id}>
+            {step.divider&&<div style={{height:1,background:'var(--border)',margin:'6px 1rem'}}/>}
+            <button onClick={()=>onSelect(step.id)} style={{display:'flex',alignItems:'center',gap:8,padding:'9px 1rem',background:isActive?'linear-gradient(90deg,rgba(0,229,255,.08),transparent)':'transparent',border:'none',borderLeft:`2px solid ${isActive?'var(--cyan)':'transparent'}`,cursor:'pointer',width:'100%',textAlign:'left',transition:'all .15s',color:isActive?'var(--cyan)':isDone?'var(--green)':'var(--text2)'}}>
+              <div style={{width:22,height:22,borderRadius:'50%',background:isActive?'var(--cyan)':isDone?'var(--green)':'var(--border)',color:(isActive||isDone)?'#000':'var(--text2)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:'.58rem',fontWeight:700,fontFamily:'var(--fd)',flexShrink:0,transition:'all .3s'}}>
+                {isDone?'✓':step.num}
+              </div>
+              <div>
+                <div style={{fontFamily:'var(--fd)',fontSize:'.68rem',fontWeight:600,letterSpacing:.2,color:'inherit'}}>{step.label}</div>
+                <div style={{fontSize:'.55rem',color:'var(--text2)',marginTop:1}}>{isDone?'Completed ✓':isActive?'In progress…':'Pending'}</div>
+              </div>
+            </button>
+          </React.Fragment>
+        );
+      })}
+
+      <div style={{margin:'1.2rem 1rem 0',padding:'10px',background:'rgba(0,229,255,.03)',border:'1px solid var(--border)',borderRadius:8}}>
+        <div style={{fontSize:'.55rem',color:'var(--cyan)',letterSpacing:2,marginBottom:7,fontFamily:'var(--fd)'}}>AGENT FLOW</div>
+        {['Analyzer','StoryGen','CodeGen (Codex)','QA Agent','DevOps'].map((a,i,arr)=>(
+          <div key={a} style={{display:'flex',flexDirection:'column',alignItems:'flex-start'}}>
+            <div style={{fontSize:'.6rem',color:'var(--text2)',padding:'1px 0'}}>{done.size>i?'✓':'○'} {a}</div>
+            {i<arr.length-1&&<div style={{width:1,height:7,background:'var(--border)',marginLeft:5}}/>}
+          </div>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
+/* ─────────────────────────────────────────
+   HEADER
+───────────────────────────────────────── */
+function Header({done}){
+  const [time,setTime]=useState(new Date());
+  useEffect(()=>{const t=setInterval(()=>setTime(new Date()),1000);return()=>clearInterval(t);},[]);
+  const n=done.size;
+  return (
+    <header style={{position:'sticky',top:0,zIndex:100,background:'rgba(6,9,16,.92)',backdropFilter:'blur(12px)',borderBottom:'1px solid var(--border)',padding:'0 1.5rem',display:'flex',alignItems:'center',justifyContent:'space-between',height:58,flexShrink:0}}>
+      <div style={{display:'flex',alignItems:'center',gap:10}}>
+        <div style={{width:32,height:32,borderRadius:8,background:'linear-gradient(135deg,var(--cyan),var(--violet))',display:'flex',alignItems:'center',justifyContent:'center',fontSize:15,fontWeight:700,color:'#000',flexShrink:0}}>⚡</div>
+        <div>
+          <div style={{fontFamily:'var(--fd)',fontWeight:800,fontSize:'1rem',color:'var(--bright)',letterSpacing:.5}}>ISDA</div>
+          <div style={{fontSize:'.55rem',color:'var(--text2)',letterSpacing:2,marginTop:-2}}>INTELLIGENT SOFTWARE DELIVERY AGENT</div>
+        </div>
+        <div style={{background:'linear-gradient(90deg,var(--violet),var(--cyan))',color:'#fff',fontSize:'.55rem',fontWeight:700,padding:'2px 9px',borderRadius:10,letterSpacing:1.5,fontFamily:'var(--fd)',marginLeft:4}}>TRACK 1</div>
+      </div>
+      <div style={{display:'flex',alignItems:'center',gap:16}}>
+        <div style={{display:'flex',alignItems:'center',gap:6}}>
+          <span style={{fontSize:'.6rem',color:'var(--text2)',letterSpacing:1}}>AGENTS</span>
+          <span style={{fontSize:'.7rem',fontWeight:700,fontFamily:'var(--fd)',color:n>0?'var(--green)':'var(--text2)'}}>{n}/5</span>
+          <div style={{width:55,height:2,background:'var(--border)',borderRadius:2,overflow:'hidden'}}>
+            <div style={{height:'100%',width:`${(n/5)*100}%`,background:'linear-gradient(90deg,var(--cyan),var(--violet))',borderRadius:2,transition:'width .5s'}}/>
+          </div>
+        </div>
+        <div style={{display:'flex',alignItems:'center',gap:5}}>
+          <div style={{width:6,height:6,borderRadius:'50%',background:'var(--green)',boxShadow:'0 0 6px var(--green)',animation:'pulse 2s infinite'}}/>
+          <span style={{fontSize:'.6rem',color:'var(--text2)',letterSpacing:1}}>LIVE</span>
+        </div>
+        <div style={{fontSize:'.62rem',color:'var(--text2)',fontFamily:'var(--fc)',letterSpacing:.5}}>{time.toLocaleTimeString()}</div>
+        <div style={{fontSize:'.58rem',color:'var(--text2)',borderLeft:'1px solid var(--border)',paddingLeft:14,letterSpacing:.3}}>HCLTech × OpenAI</div>
+      </div>
+    </header>
+  );
+}
+
+/* ─────────────────────────────────────────
+   ROOT APP
+───────────────────────────────────────── */
+function App(){
+  const [step,setStep]=useState('analyze');
+  const [done,setDone]=useState(new Set());
+  const [sd,setSd]=useState({
+    req:'We need a system that automatically processes insurance claims from customers. Claims should be validated, categorized by type (medical/auto/home), checked against policy limits, and either auto-approved or flagged for manual review based on predefined rules. The system should notify customers via email and generate daily reports for managers.',
+    proj:'SmartClaim Processing System',
+    stack:'Python FastAPI + React',
+    analysis:null,stories:null,code:null,tests:null,deploy:null,pipeline:null
+  });
+
+  const upd=patch=>setSd(p=>({...p,...patch}));
+  const markDone=id=>setDone(p=>new Set([...p,id]));
+  const props={sd,upd,done:markDone};
+
+  const renderStep=()=>{
+    if(step==='analyze')  return <StepAnalyze  {...props}/>;
+    if(step==='stories')  return <StepStories  {...props}/>;
+    if(step==='code')     return <StepCode     {...props}/>;
+    if(step==='tests')    return <StepTests    {...props}/>;
+    if(step==='deploy')   return <StepDeploy   {...props}/>;
+    if(step==='pipeline') return <StepPipeline {...props}/>;
+  };
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',height:'100vh'}}>
+      <Header done={done}/>
+      <div style={{display:'flex',flex:1,overflow:'hidden'}}>
+        <Sidebar active={step} done={done} onSelect={setStep}/>
+        <main style={{flex:1,padding:'1.5rem',overflowY:'auto'}}>
+          {renderStep()}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
